@@ -16,6 +16,9 @@ on:
         description: 'which tag to upload to'
         default: ''
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-2025
@@ -225,14 +228,15 @@ jobs:
 
     - name: Compress artifact for release
       if: github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''
+      shell: pwsh
       run: |
-        cd artifact
-
-        mkdir VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}
-        xcopy bm3dsycl.dll VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }} /f
-        7z a -t7z -mx=9 ../VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}.7z VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}
-
-        7z a -t7z -mx=9 ../SYCL-Runtime-${{ github.event.inputs.tag }}.7z SYCL-Runtime
+        Set-Location artifact
+        $tag = "${{ github.event.inputs.tag }}"
+        $pkgDir = "VapourSynth-BM3DSYCL-$tag"
+        New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+        Copy-Item "bm3dsycl.dll" "$pkgDir\bm3dsycl.dll" -Force
+        7z a -t7z -mx=9 "../VapourSynth-BM3DSYCL-$tag.7z" $pkgDir
+        7z a -t7z -mx=9 "../SYCL-Runtime-$tag.7z" "SYCL-Runtime"
 
     - name: Release
       uses: softprops/action-gh-release@v1
