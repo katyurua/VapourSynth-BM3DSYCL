@@ -227,11 +227,13 @@ jobs:
         path: artifact
 
     - name: Compress artifact for release
-      if: github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''
+      if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
       shell: pwsh
       run: |
+        $tag = if ("${{ github.event_name }}" -eq "push") { "alpha" } else { "${{ github.event.inputs.tag }}" }
+        "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
         Set-Location artifact
-        $tag = "${{ github.event.inputs.tag }}"
         $pkgDir = "VapourSynth-BM3DSYCL-$tag"
         New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
         Copy-Item "bm3dsycl.dll" "$pkgDir\bm3dsycl.dll" -Force
@@ -240,12 +242,14 @@ jobs:
 
     - name: Release
       uses: softprops/action-gh-release@v1
-      if: github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''
+      if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
       with:
-        tag_name: ${{ github.event.inputs.tag }}
+        tag_name: ${{ env.RELEASE_TAG }}
+        name: ${{ github.event_name == 'push' && format('alpha ({0})', github.sha) || env.RELEASE_TAG }}
         files: |
-          VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}.7z
-          SYCL-Runtime-${{ github.event.inputs.tag }}.7z
+          VapourSynth-BM3DSYCL-${{ env.RELEASE_TAG }}.7z
+          SYCL-Runtime-${{ env.RELEASE_TAG }}.7z
         fail_on_unmatched_files: true
         generate_release_notes: false
-        prerelease: true
+        prerelease: ${{ github.event_name == 'push' }}
+        make_latest: ${{ github.event_name != 'push' }}
