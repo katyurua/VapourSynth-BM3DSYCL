@@ -1,6 +1,6 @@
 # VapourSynth-BM3DSYCL (Arc B580 Edition)
 
-本项目基于 [WolframRhodium/VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA)（**R2.17**，GPL-2.0）移植与适配，将原本面向 NVIDIA CUDA 的 BM3D / V-BM3D 降噪滤镜及最新的 **Rolling 时域流式管线**适配到 **SYCL（Intel oneAPI DPC++）**，并专门针对 **Intel Arc B580（Battlemage / `BMG-G21` / Xe2 架构）** 进行优化。
+本项目基于 [WolframRhodium/VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA)（**R2.17**，GPL-2.0）移植与适配，将原本面向 NVIDIA CUDA 的 BM3D / V-BM3D 降噪滤镜及最新的 **Rolling 时域流式管线**适配到 **SYCL（Intel oneAPI DPC++）**，并专门针对 **Intel Arc B580（Battlemage / `BMG-G21` / Xe2 架构）** 进行优化。后续版本会同步更新。
 
 ---
 
