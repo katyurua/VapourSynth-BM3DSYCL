@@ -92,7 +92,7 @@ static inline T shuffle_up(T var, int delta, sycl::sub_group sub_group) {
     } else {
         idx = sub_lane_id - delta;
     }
-    var = sub_group.shuffle(var, idx);
+    var = sycl::select_from_group(sub_group, var, static_cast<sycl::sub_group::linear_id_type>(idx));
     return var;
 }
 
@@ -101,11 +101,11 @@ template <int width, typename T>
     requires std::is_trivially_copyable_v<T>
 static inline T shuffle(T var, int src_lane, sycl::sub_group sub_group) {
     if (sub_group.get_max_local_range()[0] == width) {
-        return sub_group.shuffle(var, src_lane);
+        return sycl::select_from_group(sub_group, var, static_cast<sycl::sub_group::linear_id_type>(src_lane));
     }
 
     int idx = (static_cast<int>(sub_group.get_local_id()[0]) & -width) + src_lane;
-    var = sub_group.shuffle(var, idx);
+    var = sycl::select_from_group(sub_group, var, static_cast<sycl::sub_group::linear_id_type>(idx));
     return var;
 }
 
@@ -300,14 +300,14 @@ static inline void transpose_pack8_interleave4(
 
     #pragma unroll
     for (int iter = 0; iter < howmany; ++iter, data += howmany_stride) {
-        it.barrier(sycl::access::fence_space::local_space);
+        sycl::group_barrier(group, sycl::memory_scope::work_group);
 
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
             buffer[i * smem_stride + lane_id] = data[i * stride];
         }
 
-        it.barrier(sycl::access::fence_space::local_space);
+        sycl::group_barrier(group, sycl::memory_scope::work_group);
 
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
@@ -344,7 +344,7 @@ static inline float hard_thresholding(float * data, float sigma, sycl::sub_group
 
     #pragma unroll
     for (int i = 4; i >= 1; i /= 2) {
-        k += sub_group.shuffle_xor(k, i);
+        k += sycl::permute_group_by_xor(sub_group, k, static_cast<sycl::sub_group::linear_id_type>(i));
     }
 
     return 1.0f / k;
@@ -406,7 +406,7 @@ static inline float wiener_filtering(
 
     #pragma unroll
     for (int i = 4; i >= 1; i /= 2) {
-        k += sub_group.shuffle_xor(k, i);
+        k += sycl::permute_group_by_xor(sub_group, k, static_cast<sycl::sub_group::linear_id_type>(i));
     }
 
     return 1.0f / k;
@@ -549,9 +549,9 @@ static void bm3d(
 
                 auto sub_group = it.get_sub_group();
 
-                error += sub_group.shuffle_xor(error, 1);
-                error += sub_group.shuffle_xor(error, 2);
-                error += sub_group.shuffle_xor(error, 4);
+                error += sycl::permute_group_by_xor(sub_group, error, 1);
+                error += sycl::permute_group_by_xor(sub_group, error, 2);
+                error += sycl::permute_group_by_xor(sub_group, error, 4);
 
                 auto pre_error = shuffle_up<8>(errors8, 1, sub_group);
                 int pre_index_x = shuffle_up<8>(index8_x, 1, sub_group);
@@ -625,9 +625,9 @@ static void bm3d(
 
                             float error = errors[0] + errors[1];
 
-                            error += sub_group.shuffle_xor(error, 1);
-                            error += sub_group.shuffle_xor(error, 2);
-                            error += sub_group.shuffle_xor(error, 4);
+                            error += sycl::permute_group_by_xor(sub_group, error, 1);
+                            error += sycl::permute_group_by_xor(sub_group, error, 2);
+                            error += sycl::permute_group_by_xor(sub_group, error, 4);
 
                             float pre_error = shuffle_up<8>(frame_errors8, 1, sub_group);
                             int pre_index_x = shuffle_up<8>(frame_index8_x, 1, sub_group);
@@ -690,9 +690,9 @@ static void bm3d(
 
         auto sub_group = it.get_sub_group();
 
-        flag += sub_group.shuffle_xor(flag, 1);
-        flag += sub_group.shuffle_xor(flag, 2);
-        flag += sub_group.shuffle_xor(flag, 4);
+        flag += sycl::permute_group_by_xor(sub_group, flag, 1);
+        flag += sycl::permute_group_by_xor(sub_group, flag, 2);
+        flag += sycl::permute_group_by_xor(sub_group, flag, 4);
 
         float pre_error = shuffle_up<8>(errors8, 1, sub_group);
         int pre_index_x = shuffle_up<8>(index8_x, 1, sub_group);

@@ -105,7 +105,12 @@ static std::vector<sycl::device> enumerate_sycl_devices() {
 }
 
 static std::unique_ptr<sycl::context> create_sycl_context(const sycl::device & device) {
-    #if USE_DEFAULT_CONTEXT
+    #if defined(SYCL_KHR_DEFAULT_CONTEXT) && SYCL_KHR_DEFAULT_CONTEXT >= 1
+    try {
+        return std::make_unique<sycl::context>(device.get_platform().khr_get_default_context());
+    } catch (const std::runtime_error &) {
+    }
+    #elif USE_DEFAULT_CONTEXT
     try {
         return std::make_unique<sycl::context>(device.get_platform().ext_oneapi_get_default_context());
     } catch (const std::runtime_error &) {
