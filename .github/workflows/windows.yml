@@ -37,10 +37,11 @@ jobs:
       run: pip install ninja
 
     - name: Download VapourSynth headers
+      shell: pwsh
       run: |
         curl -s -o vs.zip -L https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
-        unzip -q vs.zip
-        mv vapoursynth-*/ vapoursynth/
+        Expand-Archive -Path vs.zip -DestinationPath . -Force
+        Move-Item vapoursynth-* vapoursynth -Force
 
     - name: Cache CUDA
       if: false
