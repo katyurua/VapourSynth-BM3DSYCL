@@ -40,10 +40,10 @@ BM3D（Block-Matching and 3D Filtering）是一种结合空间非局部相似性
 
 Windows 下 `bm3dsycl.dll` 依赖 `SYCL-Runtime` 目录中的 Intel 运行时（`sycl9.dll`、`ur_*.dll`、`umf.dll`、`libhwloc-15.dll`、`libmmd.dll`、`svml_dispmd.dll` 等）。
 
-### 方式一：写入 VapourSynth 主目录（推荐，免改脚本）
-1. 将 `SYCL-Runtime` 中的**全部 `.dll`** 复制到 VapourSynth 主目录（StaxRip 便携版为 `<StaxRip目录>\Apps\FrameServer\VapourSynth\`，与 `vspipe.exe` 同级）。
-2. 将 `bm3dsycl.dll` 放入 VapourSynth 自动加载目录（如 `<StaxRip目录>\Apps\FrameServer\VapourSynth\vapoursynth64\plugins\`）。
-3. 之后在脚本中无需 `LoadPlugin`，可直接调用 `core.bm3dsycl.BM3Dv2(...)`。
+### 方式一：写入 VapourSynth 主目录 
+1. 将 `SYCL-Runtime` 中的**全部 `.dll`** 复制到 VapourSynth 主目录（StaxRip 便携版为 `<StaxRip目录>\Apps\FrameServer\VapourSynth\`）。
+2. 将 `bm3dsycl.dll` 放入 StaxRip 插件目录（如 `<StaxRip目录>\Apps\Apps\Plugins\VS\BM3DSYCL\`）。
+3. 之后在脚本中 `core.std.LoadPlugin(r"<StaxRip目录>\Apps\Plugins\VS\BM3DSYCL\bm3dsycl.dll", altsearchpath=True)`，可直接调用 `core.bm3dsycl.BM3Dv2(...)`。
 
 ### 方式二：放在独立插件目录（适合隔离管理）
 将 `bm3dsycl.dll` 与 `SYCL-Runtime` 里的全部 `.dll` 放入同一文件夹（例如 `C:\soft\StaxRip\Apps\Plugins\VS\BM3DSYCL\`）。  
