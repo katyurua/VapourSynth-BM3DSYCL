@@ -1,0 +1,194 @@
+name: Build (Windows)
+
+on:
+  push:
+    paths:
+      - 'CMakeLists.txt'
+      - 'source/*'
+      - 'cpu_source/*'
+      - 'hip_source/*'
+      - 'rtc_source/*'
+      - 'sycl_source/*'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'which tag to upload to'
+        default: ''
+
+jobs:
+  build-windows:
+    runs-on: windows-2025
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 1
+
+    - name: Setup MSVC
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Setup Ninja
+      run: pip install ninja
+
+    - name: Download VapourSynth headers
+      run: |
+        curl -s -o vs.zip -L https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+        unzip -q vs.zip
+        mv vapoursynth-*/ vapoursynth/
+
+    - name: Cache CUDA
+      if: false
+      id: cache-cuda
+      uses: actions/cache@v6
+      with:
+        path: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA
+        key: ${{ runner.os }}-cuda-13.4.2
+
+    - name: Setup CUDA
+      if: false && steps.cache-cuda.outputs.cache-hit != 'true'
+      run: |
+        curl -s -o cuda_installer.exe -L https://developer.download.nvidia.com/compute/cuda/13.4.2/network_installers/cuda_13.4.2_windows_x86_64_network.exe
+        cuda_installer.exe -s nvcc_13.4 cudart_13.4 nvrtc_dev_13.4 crt_13.4 nvptxcompiler_13.4 nvvm_13.4
+
+    - name: Configure (CUDA)
+      if: false
+      shell: bash
+      run: cmake -S . -B build -G Ninja -LA
+        -D CMAKE_BUILD_TYPE=Release
+        -D ENABLE_CUDA=ON
+        -D ENABLE_CPU=OFF
+        -D USE_NVRTC_STATIC=ON
+        -D VAPOURSYNTH_INCLUDE_DIRECTORY="$(pwd)\vapoursynth\include"
+        -D CMAKE_CXX_FLAGS="/fp:fast /arch:AVX /EHsc"
+        -D CMAKE_CUDA_FLAGS="--threads 0 --use_fast_math --resource-usage -Wno-deprecated-gpu-targets"
+        -D CMAKE_CUDA_ARCHITECTURES="75;86-real;89-real;120-real"
+        -D CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      env:
+        CUDA_PATH: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.4
+
+    - name: Build (CUDA)
+      if: false
+      run: cmake --build build --verbose
+
+    - name: Install (CUDA)
+      if: false
+      run: cmake --install build --prefix install
+
+    - name: Configure, build, install (CPU)
+      if: false
+      shell: bash
+      run: for arch in haswell skylake icelake-client alderlake znver1 znver2 znver3 znver4 znver5; do
+          cmake -S . -B build_cpu -G Ninja -LA
+            -D CMAKE_BUILD_TYPE=Release
+            -D ENABLE_CUDA=OFF
+            -D ENABLE_CPU=ON
+            -D VAPOURSYNTH_INCLUDE_DIRECTORY="$(pwd)\vapoursynth\include"
+            -D CMAKE_CXX_COMPILER="clang++.exe"
+            -D CMAKE_CXX_FLAGS="-mtune=${arch} -ffast-math"
+            -D CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          && cmake --build build_cpu --verbose
+          && cmake --install build_cpu --prefix temp
+          && mv temp/bin/bm3dcpu.dll install/bin/bm3dcpu-${arch}.dll -v;
+        done
+
+    - name: Cache SYCL
+      id: cache-sycl
+      uses: actions/cache@v6
+      with:
+        path: C:\Program Files (x86)\Intel\oneAPI
+        key: ${{ runner.os }}-dpcpp-2026.2.0-bmg
+
+    - name: Setup SYCL
+      if: steps.cache-sycl.outputs.cache-hit != 'true'
+      run: |
+        curl -s -L -o oneapi_installer.exe https://registrationcenter-download.intel.com/akdlm/IRC_NAS/728c4418-1b40-47a9-ad51-31530fb27c94/intel-oneapi-toolkit-2026.2.0.661_offline.exe
+        oneapi_installer.exe -s -a --silent --eula accept --components intel.oneapi.win.cpp-dpcpp-common -p=NEED_VS2019_INTEGRATION=0 -p=NEED_VS2022_INTEGRATION=0
+        del oneapi_installer.exe
+
+    - name: Configure (SYCL, Arc B580)
+      run: |
+        call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
+        set "PATH=C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\ocloc;C:\Program Files (x86)\Intel\oneAPI\ocloc\latest\bin;%PATH%"
+        where icx
+        where ocloc
+
+        cmake -S . -B build_sycl -G Ninja -LA ^
+          -D CMAKE_BUILD_TYPE=Release ^
+          -D ENABLE_CUDA=OFF ^
+          -D ENABLE_CPU=OFF ^
+          -D ENABLE_HIP=OFF ^
+          -D ENABLE_SYCL=ON ^
+          -D SYCL_TARGETS="spir64,spir64_gen" ^
+          -D SYCL_AOT_DEVICE="bmg-g21" ^
+          -D SYCL_SUBGROUP_SIZE=16 ^
+          -D VAPOURSYNTH_INCLUDE_DIRECTORY="%cd%\vapoursynth\include" ^
+          -D CMAKE_CXX_COMPILER=icx ^
+          -D CMAKE_CXX_FLAGS="/EHsc -ffast-math -mavx"
+
+    - name: Build (SYCL, Arc B580)
+      run: |
+        call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
+        set "PATH=C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\ocloc;C:\Program Files (x86)\Intel\oneAPI\ocloc\latest\bin;%PATH%"
+
+        cmake --build build_sycl --verbose
+
+    - name: Install (SYCL, Arc B580)
+      shell: pwsh
+      run: |
+        cmake --install build_sycl --prefix install
+        New-Item -ItemType Directory -Force -Path artifact | Out-Null
+        Copy-Item "install\bin\bm3dsycl.dll" "artifact\bm3dsycl.dll" -Force
+
+        dumpbin /dependents "artifact\bm3dsycl.dll"
+
+        $runtimeDir = "artifact\SYCL-Runtime"
+        New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+        $oneApiDirs = @(
+          "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin",
+          "C:\Program Files (x86)\Intel\oneAPI\umf\latest\bin"
+        )
+        $patterns = @("sycl*.dll", "ur_*.dll", "pi_*.dll", "umf*.dll", "libmmd.dll", "svml_dispmd.dll")
+        foreach ($dir in $oneApiDirs) {
+          if (Test-Path $dir) {
+            foreach ($pat in $patterns) {
+              Get-ChildItem -Path $dir -Filter $pat -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch 'd\.dll$' -or $_.Name -eq 'libmmd.dll' -or $_.Name -eq 'svml_dispmd.dll' } |
+                Copy-Item -Destination $runtimeDir -Force
+            }
+          }
+        }
+
+    - name: Upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: VapourSynth-BM3DSYCL-Windows-B580
+        path: artifact
+
+    - name: Compress artifact for release
+      if: github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''
+      run: |
+        cd artifact
+
+        mkdir VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}
+        xcopy bm3dsycl.dll VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }} /f
+        7z a -t7z -mx=9 ../VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}.7z VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}
+
+        7z a -t7z -mx=9 ../SYCL-Runtime-${{ github.event.inputs.tag }}.7z SYCL-Runtime
+
+    - name: Release
+      uses: softprops/action-gh-release@v1
+      if: github.event_name == 'workflow_dispatch' && github.event.inputs.tag != ''
+      with:
+        tag_name: ${{ github.event.inputs.tag }}
+        files: |
+          VapourSynth-BM3DSYCL-${{ github.event.inputs.tag }}.7z
+          SYCL-Runtime-${{ github.event.inputs.tag }}.7z
+        fail_on_unmatched_files: true
+        generate_release_notes: false
+        prerelease: true
