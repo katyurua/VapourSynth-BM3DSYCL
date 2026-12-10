@@ -1,236 +1,236 @@
-# VapourSynth-BM3DCUDA
+# VapourSynth-BM3DSYCL (Arc B580 Edition)
 
-Copyright© 2021 WolframRhodium
+本项目基于 [WolframRhodium/VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA)（**R2.17**，GPL-2.0）移植与适配，将原本面向 NVIDIA CUDA 的 BM3D / V-BM3D 降噪滤镜及最新的 **Rolling 时域流式管线**适配到 **SYCL（Intel oneAPI DPC++）**，并专门针对 **Intel Arc B580（Battlemage / `BMG-G21` / Xe2 架构）** 进行优化。
 
-BM3D denoising filter for VapourSynth, implemented in CUDA.
+---
 
-## Description
+## 一、原理与适配细节
 
-- Please check [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D).
+### 1. BM3D / V-BM3D 核心原理
+BM3D（Block-Matching and 3D Filtering）是一种结合空间非局部相似性与变换域协同滤波的高质量降噪算法：
+1. **块匹配（Block-Matching）**：按步长 `block_step` 遍历图像，在空间窗口 `bm_range` 与时域窗口 `[-radius, +radius]` 内搜索与当前 `8×8` 参考块最相似的候选块，组成三维群组（3D Group）。
+2. **3D 协同滤波（Collaborative Filtering）**：对相似块群组执行 2D 空间变换（DCT）+ 1D 群组变换（WHT/Haar）。
+   - **Basic 估计（不传 `ref`）**：在变换域做硬阈值截断（Hard Thresholding），滤除高频随机噪声。
+   - **Final 估计（传入 `ref`）**：以 Basic 结果作为参考，对原图执行经验维纳滤波（Empirical Wiener Filtering），进一步保留纹理与细节。
+3. **加权聚合（Aggregation）**：将滤波后的 `8×8` 块逆变换回图像空间，按块内非零系数（或维纳权重）加权累加并归一化。
 
-- The `_rtc` version compiles GPU code at runtime, which might runs faster than standard version at the cost of a slight overhead.
+### 2. R2.17 Rolling 时域流式模式
+在旧版接口中，开启时域降噪（`radius > 0`）时 `BM3D()` 只负责前段计算并输出多倍高度的中间缓冲，必须再手动连接 CPU 端 `VAggregate()`。  
+本项目完整移植了上游 R2.17 的 **Rolling `BM3Dv2(radius > 0)`** 管线：
+- 在单个有序 SYCL 队列（`sycl::property::queue::in_order`）上按 `rolling_chunk + 4 * radius` 分片上传源帧；
+- 顺序计算 `rolling_chunk + 2 * radius` 个时间中心帧并在 GPU 端直接完成时域加权累加与归一化；
+- 仅将最终归一化后的输出帧回传至主机内存，并配合 LRU 输出缓存降低重复计算与显存占用。
 
-- The `cpu` version is implemented in AVX and AVX2 intrinsics, serves as a reference implementation on CPU. However, _bitwise identical_ outputs are not guaranteed across CPU and CUDA implementations.
+### 3. Intel Arc B580（`BMG-G21` / Xe2）底层适配
+- **Sub-group 宽度匹配（`SUBGROUP_SIZE = 16`）**：CUDA 原版将 32 线程 Warp 拆为 4 组 8-lane 子单元；上游早期 R2.14 SYCL 曾按 Arc A770 写死 `SUBGROUP_SIZE = 8`。B580（Xe2）原生 SIMD 宽度为 **16**，本适配将默认 `SUBGROUP_SIZE` 设为 `16`，通过 `sub_lane_id = lane_id % 8` 在 16-wide sub-group 内并行运行 2 组 8-lane 虚拟子群完成块匹配归约与 Hadamard/DCT 协同变换。
+- **SYCL 2020 API 现代化**：全面迁移至 oneAPI 2026.2 支持的标准 SYCL 2020 原语（`sycl::select_from_group`、`sycl::permute_group_by_xor`、`sycl::group_barrier`、`khr_get_default_context`），实现 0 警告编译。
+- **AOT + SPIR-V 双目标编译**：默认开启 `-fsycl-targets=spir64,spir64_gen` 并通过 `ocloc` 针对 `bmg-g21` 进行 AOT 预编译，大幅减少首次运行时的 JIT 编译延迟，同时保留 `spir64` 作为通用回退。
 
-## Requirements
+---
 
-- CPU with AVX support.
+## 二、运行环境要求
 
-- CUDA-enabled GPU(s) of [compute capability](https://developer.nvidia.com/cuda-gpus) 5.0 or higher (Maxwell+).
+- **显卡**：Intel Arc B580（`BMG-G21` / Xe2），亦可通过 `spir64` 回退运行在其他兼容 SYCL 的 Intel GPU 上。
+- **显卡驱动**：建议安装最新版 **Intel Arc 显卡驱动**（Windows 自带 OpenCL 与 Level Zero 运行时；Linux 需安装 `intel-opencl-icd` / `intel-level-zero-gpu`）。
+- **Windows 运行时依赖**：直接下载 Release 中的 `VapourSynth-BM3DSYCL-*.7z` 与 `SYCL-Runtime-*.7z` 即可，**无需在目标机器安装完整 Intel oneAPI Toolkit**。
 
-- GPU driver 450 or newer.
+---
 
-The minimum requirement on compute capability is 3.5, which requires manual compilation (specifying nvcc flag `-gencode arch=compute_35,code=sm_35`).
+## 三、Windows / StaxRip 安装与使用
 
-The `cpu` version does not require any external libraries but requires AVX2 support on CPU in addition.
+Windows 下 `bm3dsycl.dll` 依赖 `SYCL-Runtime` 目录中的 Intel 运行时（`sycl9.dll`、`ur_*.dll`、`umf.dll`、`libhwloc-15.dll`、`libmmd.dll`、`svml_dispmd.dll` 等）。
 
-## Parameters
+### 方式一：写入 VapourSynth 主目录（推荐，免改脚本）
+1. 将 `SYCL-Runtime` 中的**全部 `.dll`** 复制到 VapourSynth 主目录（StaxRip 便携版为 `<StaxRip目录>\Apps\FrameServer\VapourSynth\`，与 `vspipe.exe` 同级）。
+2. 将 `bm3dsycl.dll` 放入 VapourSynth 自动加载目录（如 `<StaxRip目录>\Apps\FrameServer\VapourSynth\vapoursynth64\plugins\`）。
+3. 之后在脚本中无需 `LoadPlugin`，可直接调用 `core.bm3dsycl.BM3Dv2(...)`。
 
-```python3
-{bm3dcuda, bm3dcuda_rtc, bm3dcpu}.BM3D(clip clip[, clip ref=None, float[] sigma=3.0, int[] block_step=8, int[] bm_range=9, int radius=0, int[] ps_num=2, int[] ps_range=4, bint chroma=False, int device_id=0, bool fast=True, int extractor_exp=0])
+### 方式二：放在独立插件目录（适合隔离管理）
+将 `bm3dsycl.dll` 与 `SYCL-Runtime` 里的全部 `.dll` 放入同一文件夹（例如 `C:\soft\StaxRip\Apps\Plugins\VS\BM3DSYCL\`）。  
+**注意**：由于 `ur_win_proxy_loader.dll` 运行时会按系统 `PATH` 查找适配器，脚本中**不要只依赖 `altsearchpath=True`**，需先将该目录加入 `PATH` 与 DLL 搜索路径：
+
+```python
+import os
+bm3d_dir = r"C:\soft\StaxRip\Apps\Plugins\VS\BM3DSYCL"
+os.environ["PATH"] = bm3d_dir + os.pathsep + os.environ.get("PATH", "")
+os.add_dll_directory(bm3d_dir)
+core.std.LoadPlugin(os.path.join(bm3d_dir, "bm3dsycl.dll"))
 ```
 
-CUDA and CUDA RTC provide execution selection on `BM3Dv2`:
+---
 
-```python3
-{bm3dcuda, bm3dcuda_rtc}.BM3Dv2(clip[, ..., temporal_mode="rolling", rolling_chunk=4, rolling_cache_chunks=1, rolling_cache_limit=16])
+## 四、接口与参数说明
+
+插件命名空间为 `bm3dsycl`，提供以下函数：
+
+```python
+core.bm3dsycl.BM3Dv2(
+    clip clip,
+    clip ref=None,
+    float[] sigma=3.0,
+    int[] block_step=8,
+    int[] bm_range=9,
+    int radius=0,
+    int[] ps_num=2,
+    int[] ps_range=4,
+    bint chroma=False,
+    int device_id=0,
+    bint fast=True,
+    int extractor_exp=0,
+    string temporal_mode="rolling",
+    int rolling_chunk=4,
+    int rolling_cache_chunks=1,
+    int rolling_cache_limit=16,
+)
 ```
 
-- clip:
+此外保留底层兼容接口：
+- `core.bm3dsycl.BM3D(...)`：当 `radius > 0` 时输出未聚合的中间帧，需手动接 `VAggregate`。
+- `core.bm3dsycl.VAggregate(clip src, clip agg[, int radius, int[] planes])`：时域中间帧聚合。
+- `core.bm3dsycl.DeviceInfo([int device_id=0])`：查看当前选择的 SYCL 设备名称与信息。
 
-    The input clip. Must be of 32 bit float format. Each plane is denoised separately if `chroma` is set to `False`. Data of unprocessed planes is undefined for the public intermediate-frame path; rolling `BM3Dv2` copies them from the source. Frame properties of the output clip are copied from it.
+### 关键参数说明
+- **`clip`**：输入视频，**必须为 32-bit 浮点格式**（如 `YUV420PS`、`YUV444PS`、`GRAYS`）。
+- **`ref`**：参考帧（格式、分辨率、帧数须与 `clip` 一致）。留空为 Basic（硬阈值）阶段；传入 Basic 输出则为 Final（经验维纳滤波）阶段。
+- **`sigma`**：降噪强度，支持按平面传数组（如 `[3.0, 3.0, 3.0]`），默认 `3.0`。
+- **`block_step` / `bm_range` / `ps_num` / `ps_range`**：
+  - `block_step`（默认 `8`）：块采样步长。调小（如 `4`）可减少块效应但显著增加耗时。
+  - `bm_range`（默认 `9`）：空间块匹配搜索半径。
+  - `ps_num`（默认 `2`）、`ps_range`（默认 `4`）：时域邻近块匹配数与搜索半径（`radius > 0` 时生效）。不建议把 `ps_num` 设得过大。
+- **`radius`**：时域半径，默认 `0`（仅空域）；设为 `1` 或 `2` 可开启前后帧时域联合降噪（V-BM3D）。
+- **`chroma`**：是否开启 CBM3D 联合色度降噪（用 Y 平面指导 U/V 块匹配），默认 `False`。**设为 `True` 时输入必须为 `YUV444PS`**；若只需降噪亮度保留原色度，保持 `chroma=False` 即可直接输入 `YUV420PS`。
+- **`device_id`**：多显卡环境下指定 SYCL GPU 设备索引，默认 `0`。
+- **`extractor_exp`**：确定性浮点求和预舍入指数（`0` 为关闭；需要严格逐比特确定性输出时可设为 `>= 3` 的整数）。
+- **`temporal_mode`**：`radius > 0` 时的时域模式，可选 `"rolling"`（默认，GPU 端流式聚合）或 `"legacy"`（经典 `BM3D + VAggregate`）。
+- **`rolling_chunk`**（`[1, 64]`，默认 `4`）：Rolling 每次批处理的帧数。线性压制建议调大（如 `16`）提高吞吐；交互预览建议保持 `4`。
+- **`rolling_cache_chunks`**（`[1, 64]`，默认 `1`）与 **`rolling_cache_limit`**（`[1, 64]`，默认 `16`）：Rolling 输出 LRU 缓存分片数与自适应上限。
 
-- ref:
+---
 
-    The reference clip. Must be of the same format, width, height, number of frames as `clip`.
+## 五、使用范例
 
-    Used in block-matching and as the reference in empirical Wiener filtering, i.e. `bm3d.Final` / `bm3d.VFinal`:
+### 范例 1：常规 1080p 压制（仅对亮度做时域降噪，速度最快）
+```python
+import vapoursynth as vs
+core = vs.core
 
-    ```python3
-    basic = core.{bm3dcpu, bm3dcuda, bm3dcuda_rtc}.BM3D(src, radius=0)
-    final = core.{bm3d...}.BM3D(src, ref=basic, radius=0)
+# 假设输入为 10bit YUV420，先转为 32-bit float
+src = core.resize.Bicubic(clip, format=vs.YUV420PS)
 
-    vbasic = core.{bm3d...}.BM3D(src, radius=radius_nonzero).bm3d.VAggregate(radius=radius_nonzero)
-    vfinal = core.{bm3d...}.BM3D(src, ref=vbasic, radius=r).bm3d.VAggregate(radius=r)
-    
-    # alternatively, using the v2 interface
-    basic_or_vbasic = core.{bm3dcpu, bm3dcuda, bm3dcuda_rtc}.BM3Dv2(src, radius=r)
-    final_or_vfinal = core.{bm3d...}.BM3Dv2(src, ref=basic_or_vbasic, radius=r)
-    ```
+# 线性压制可将 rolling_chunk 提高到 16 以提升 GPU 吞吐
+denoised = core.bm3dsycl.BM3Dv2(
+    src,
+    sigma=[3.0, 0.0, 0.0],
+    radius=1,
+    block_step=8,
+    bm_range=9,
+    ps_num=2,
+    ps_range=4,
+    chroma=False,
+    rolling_chunk=16,
+)
 
-    corresponds to the followings (ignoring color space handling and other differences in implementation), respectively
+# 转回 10bit 输出给编码器
+out = core.resize.Bicubic(denoised, format=vs.YUV420P10)
+out.set_output()
+```
 
-    ```python3
-    basic = core.bm3d.Basic(clip)
-    final = core.bm3d.Final(basic, ref=basic)
+### 范例 2：高质量两步精修（CBM3D Basic + Final 经验维纳滤波）
+```python
+import vapoursynth as vs
+core = vs.core
 
-    vbasic = core.bm3d.VBasic(src, radius=r).bm3d.VAggregate(radius=r, sample=1)
-    vfinal = core.bm3d.VFinal(src, ref=vbasic, radius=r).bm3d.VAggregate(radius=r)
-    ```
+# 开启 chroma=True 时，输入必须为 YUV444PS
+src = core.resize.Bicubic(clip, format=vs.YUV444PS)
 
-- sigma:
-    The strength of denoising for each plane.
+# 第一步：Basic 硬阈值估计
+basic = core.bm3dsycl.BM3Dv2(
+    src,
+    sigma=3.0,
+    radius=1,
+    chroma=True,
+    rolling_chunk=8,
+)
 
-    The strength is similar (but not strictly equal) as `VapourSynth-BM3D` due to differences in implementation. (coefficient normalization is not implemented, for example)
+# 第二步：以 Basic 为 ref 进行 Final 维纳滤波
+final = core.bm3dsycl.BM3Dv2(
+    src,
+    ref=basic,
+    sigma=3.0,
+    radius=1,
+    chroma=True,
+    rolling_chunk=8,
+)
 
-    Default `[3,3,3]`.
+# 转回目标格式（如 YUV420P10）
+out = core.resize.Bicubic(final, format=vs.YUV420P10)
+out.set_output()
+```
 
-- block_step, bm_range, radius, ps_num, ps_range:
+### 范例 3：查看识别到的 B580 设备信息
+```python
+info = core.bm3dsycl.DeviceInfo(clip, device_id=0)
+info.set_output()
+```
 
-    Same as those in `VapourSynth-BM3D`.
+---
 
-    If `chroma` is set to `True`, only the first value is in effect.
+## 六、从源码编译
 
-    Otherwise an array of values may be specified for each plane (except `radius`).
-    
-    **Note**: It is generally not recommended to take a large value of `ps_num` as current implementations do not take duplicate block-matching candidates into account during temporary searching, which may leads to regression in denoising quality. This issue is not present in `VapourSynth-BM3D`.
+### 编译依赖
+- **Intel oneAPI DPC++/C++ Compiler `2026.2+`**（`icpx` / `icx`）
+- **Intel Graphics Offline Compiler (`ocloc`)**
+  - Ubuntu 24.04 需同时安装 `intel-ocloc` 与 `intel-opencl-icd`（否则 `ocloc` 链接阶段会缺少 `libigc.so.1`）
+- **CMake `3.23+`** 与 **Ninja**
+- **VapourSynth 头文件**（如 R57+ 的 `vapoursynth/include`）
 
-    **Note2**: Lowering the value of "block_step" will be useful in reducing blocking artifacts at the cost of slower processing.
-
-- chroma:
-
-    CBM3D algorithm. `clip` must be of `YUV444PS` format.
-
-    Y channel is used in block-matching of chroma channels.
-
-    Default `False`.
-
-- device_id:
-
-    Set GPU to be used.
-
-    Default `0`.
-
-- fast:
-
-    Multi-threaded copy between CPU and GPU at the expense of 4x memory consumption.
-
-    Default `True`.
-
-- extractor_exp:
-
-    Used for deterministic (bitwise) output. This parameter is not present in the `cpu` version since the implementation always produces deterministic output.
-
-    [Pre-rounding](https://ieeexplore.ieee.org/document/6545904) is employed for associative floating-point summation.
-
-    The value should be a positive integer not less than 3, and may need to be higher depending on the source video and filter parameters.
-
-    Default `0`. (non-determinism)
-
-- temporal_mode, rolling_chunk, rolling_cache_chunks, rolling_cache_limit:
-
-    `temporal_mode` selects temporal execution for `radius > 0`. `"rolling"`
-    is the default and uses one CUDA stream and one resource set to build
-    aligned output chunks. `"legacy"` composes public `BM3D` and
-    `VAggregate`. These are the only accepted temporal modes. `fast` is
-    accepted in rolling mode for API compatibility but has no effect.
-
-    `rolling_chunk` sets the rolling chunk size in the range `[1, 64]` and
-    defaults to `4`. It may only be supplied with `temporal_mode="rolling"`.
-    Rolling mode requires `radius > 0`.
-
-    `rolling_cache_chunks` sets the number of completed chunks retained in the
-    rolling output cache, in the range `[1, 64]`, and defaults to `1`. It may
-    only be supplied with `temporal_mode="rolling"`. A value greater than one
-    keeps an LRU cache of final VapourSynth frames for random access; it does
-    not allocate another CUDA resource, stream, or graph and does not add GPU
-    work on cache hits. The tradeoff is host frame memory proportional to
-    `rolling_chunk * rolling_cache_chunks` (plus normal VapourSynth frame
-    overhead).
-
-    `rolling_cache_limit` bounds adaptive cache growth in the range `[1, 64]`
-    and defaults to `16`. When `rolling_cache_chunks` is omitted, rolling
-    grows its cache up to this limit after repeated chunk reuse. Supplying
-    `rolling_cache_chunks` explicitly keeps a fixed cache size unless a larger
-    `rolling_cache_limit` is also requested.
-
-## Notes
-
-- `bm3d.VAggregate` should be called after temporal filtering, as in `VapourSynth-BM3D`. Alternatively, you may use the `BM3Dv2()` interface for both spatial and temporal denoising in one step.
-
-- For CUDA and CUDA RTC, `BM3Dv2(radius > 0)` uses rolling temporal BM3D and
-  final GPU aggregation by default. The public `BM3D(radius > 0)` and
-  `VAggregate` interfaces retain their existing intermediate-frame behavior.
-
-- CUDA rolling chunks are aligned by
-  `floor(frame / rolling_chunk) * rolling_chunk`. The filter retains one
-  completed chunk of final VapourSynth frames by default. Requests inside that
-  cache are hits; a request outside it recomputes the aligned chunk. Set
-  `rolling_cache_chunks > 1` to retain several completed chunks in an LRU
-  cache and reduce repeated work for bounded random-access working sets. A
-  partial final chunk uses replicated end frames internally and caches only
-  valid output frames.
-
-- Rolling uploads one `rolling_chunk + 4 * radius` source slab (and one
-  reference slab for final estimation), computes
-  `rolling_chunk + 2 * radius` temporal centers in order, and transfers only
-  normalized output frames to the host. Larger chunks amortize halo work but
-  increase GPU accumulators, pinned staging memory, retained frame memory, and
-  latency for a random-access miss.
-
-- For mostly linear rendering, `rolling_chunk=16, rolling_cache_chunks=1`
-  favors throughput. For interactive access or a small downstream temporal
-  window, `rolling_chunk=4, rolling_cache_chunks=2` is a lower-latency starting
-  point. Fully unpredictable random access can still cause rolling chunk
-  misses; increase `rolling_cache_limit` when the working set is bounded.
-
-- RTC rolling uses one device resource, one stream, and one Driver API graph.
-  A completed chunk is retained in a frame cache by default; cache misses
-  stage the source/reference halo, serialize graph execution, and insert the
-  result into the bounded LRU cache. `rolling_cache_chunks` changes only the
-  number of retained final chunks.
-  `fast` is accepted for API compatibility but does not change rolling's
-  resource count. Partial final chunks cache only valid output frames.
-
-- `VAggregate(planes=...)` accepts each plane at most once. Plane indices must be non-negative and smaller than the number of planes in `src`.
-
-- The `_rtc` version has three additional experimental parameters:
-
-    - bm_error_s: (string)
-
-        Specify cost for block similarity measurement.
-
-        Currently implemented costs: 
-        `SSD` (Sum of Squared Differences), 
-        `SAD` (Sum of Absolute Differences), 
-        `ZSSD` (Zero-mean SSD), 
-        `ZSAD` (Zero-mean SAD), 
-        `SSD/NORM`.
-
-        Default `SSD`.
-
-    - transform_2d_s/transform_1d_s: (string)
-
-        Specify type of transform.
-
-        Currently implemented transforms: 
-        `DCT` (Discrete Cosine Transform), 
-        `Haar` (Haar Transform), 
-        `WHT` (Walsh–Hadamard Transform), 
-        `Bior1.5` (transform based on a bi-orthogonal spline wavelet).
-
-        Default `DCT`.
-
-    These features are not implemented in the standard version due to performance and binary size concerns.
-
-## Statistics
-
-GPU memory consumptions:
-
-`(ref ? 4 : 3) * (chroma ? 3 : 1) * (fast ? 4 : 1) * (2 * radius + 1) * size_of_a_single_frame`
-
-For the rolling CUDA/RTC `BM3Dv2(radius > 0)` path, one stream holds a
-source slab, one `2 * radius + 1`-slice scratch result, and
-`rolling_chunk` weighted accumulators. Pinned host memory holds the source slab
-and normalized chunk outputs. The filter additionally retains
-`rolling_cache_chunks * rolling_chunk` normal VapourSynth output frames (or
-fewer for the final partial chunk).
-
-## Compilation
-- The CMake configuration of `BM3DCUDA_RTC` links to NVRTC static library by default, which requires CUDA 11.5 or later.
-
+### Linux（Ubuntu 24.04）编译命令
 ```bash
-cmake -S . -B build -D CMAKE_BUILD_TYPE=Release -D CMAKE_CUDA_FLAGS="--threads 0 --use_fast_math -Wno-deprecated-gpu-targets" -D CMAKE_CUDA_ARCHITECTURES="50;61-real;75-real;86"
+source /opt/intel/oneapi/compiler/latest/env/vars.sh
 
-cmake --build build --config Release
+cmake -S . -B build_sycl -G Ninja -LA \
+  -D CMAKE_BUILD_TYPE=Release \
+  -D ENABLE_CPU=OFF -D ENABLE_CUDA=OFF -D ENABLE_HIP=OFF -D ENABLE_SYCL=ON \
+  -D SYCL_TARGETS="spir64,spir64_gen" \
+  -D SYCL_AOT_DEVICE="bmg-g21" \
+  -D SYCL_SUBGROUP_SIZE=16 \
+  -D VAPOURSYNTH_INCLUDE_DIRECTORY="/path/to/vapoursynth/include" \
+  -D CMAKE_CXX_COMPILER=icpx \
+  -D CMAKE_CXX_FLAGS="-Wall -ffast-math -march=x86-64-v3"
+
+cmake --build build_sycl --verbose
+cmake --install build_sycl --prefix artifact
 ```
+
+### Windows（MSVC + oneAPI 2026.2）编译命令
+在 **x64 Native Tools Command Prompt for VS** 中执行：
+```bat
+call "C:\Program Files (x86)\Intel\oneAPI\setvars.bat"
+set "PATH=C:\Program Files (x86)\Intel\oneAPI\compiler\latest\lib\ocloc;C:\Program Files (x86)\Intel\oneAPI\ocloc\latest\bin;%PATH%"
+
+cmake -S . -B build_sycl -G Ninja -LA ^
+  -D CMAKE_BUILD_TYPE=Release ^
+  -D ENABLE_CUDA=OFF -D ENABLE_CPU=OFF -D ENABLE_HIP=OFF -D ENABLE_SYCL=ON ^
+  -D SYCL_TARGETS="spir64,spir64_gen" ^
+  -D SYCL_AOT_DEVICE="bmg-g21" ^
+  -D SYCL_SUBGROUP_SIZE=16 ^
+  -D VAPOURSYNTH_INCLUDE_DIRECTORY="%cd%\vapoursynth\include" ^
+  -D CMAKE_CXX_COMPILER=icx ^
+  -D CMAKE_CXX_FLAGS="/EHsc -ffast-math -mavx"
+
+cmake --build build_sycl --verbose
+cmake --install build_sycl --prefix install
+```
+
+### GitHub Actions 自动发布
+- `.github/workflows/windows.yml` 已配置自动构建：
+  - **`push` 触发**：自动打包并更新 `alpha` 预发布版（`VapourSynth-BM3DSYCL-alpha.7z` 与 `SYCL-Runtime-alpha.7z`）。
+  - **`Run workflow` 触发**：填入 `tag` 版本号后，自动打包并发布为正式 Release。
+
+---
+
+## 七、协议与致谢
+
+- 上游原项目：[WolframRhodium/VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA)
+- 算法参考：[VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D)
+- 开源协议：遵循 [GPL-2.0 License](LICENSE)
