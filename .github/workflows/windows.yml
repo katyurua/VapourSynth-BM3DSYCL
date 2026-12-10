@@ -145,24 +145,76 @@ jobs:
         New-Item -ItemType Directory -Force -Path artifact | Out-Null
         Copy-Item "install\bin\bm3dsycl.dll" "artifact\bm3dsycl.dll" -Force
 
-        dumpbin /dependents "artifact\bm3dsycl.dll"
-
         $runtimeDir = "artifact\SYCL-Runtime"
         New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-        $oneApiDirs = @(
-          "C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin",
-          "C:\Program Files (x86)\Intel\oneAPI\umf\latest\bin"
-        )
-        $patterns = @("sycl*.dll", "ur_*.dll", "pi_*.dll", "umf*.dll", "libmmd.dll", "svml_dispmd.dll")
-        foreach ($dir in $oneApiDirs) {
-          if (Test-Path $dir) {
+
+        $patterns = @("sycl*.dll", "ur_*.dll", "pi_*.dll", "umf*.dll", "libhwloc*.dll", "libmmd.dll", "svml_dispmd.dll", "libiomp5md.dll")
+        Get-ChildItem -Path "C:\Program Files (x86)\Intel\oneAPI" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+          $binDir = Join-Path $_.FullName "latest\bin"
+          if (Test-Path $binDir) {
             foreach ($pat in $patterns) {
-              Get-ChildItem -Path $dir -Filter $pat -ErrorAction SilentlyContinue |
+              Get-ChildItem -Path $binDir -Filter $pat -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -notmatch 'd\.dll$' -or $_.Name -eq 'libmmd.dll' -or $_.Name -eq 'svml_dispmd.dll' } |
                 Copy-Item -Destination $runtimeDir -Force
             }
           }
         }
+
+        python -c "
+        import os, shutil, struct
+        oneapi_root = r'C:\Program Files (x86)\Intel\oneAPI'
+        rt_dir = os.path.abspath(r'artifact\SYCL-Runtime')
+        bm3d_dll = os.path.abspath(r'artifact\bm3dsycl.dll')
+        dll_index = {}
+        for root, _, files in os.walk(oneapi_root):
+            if os.sep + 'latest' + os.sep + 'bin' not in root:
+                continue
+            for f in files:
+                if f.lower().endswith('.dll'):
+                    dll_index.setdefault(f.lower(), os.path.join(root, f))
+        def rva2off(data, rva, secs):
+            for va, vs, ra, rs in secs:
+                if va <= rva < va + max(vs, rs):
+                    return rva - va + ra
+            return None
+        def get_imports(path):
+            data = open(path, 'rb').read()
+            pe = struct.unpack_from('<I', data, 0x3c)[0]
+            nsec = struct.unpack_from('<H', data, pe + 6)[0]
+            opt_sz = struct.unpack_from('<H', data, pe + 20)[0]
+            opt = pe + 24
+            imp_rva = struct.unpack_from('<I', data, opt + 120)[0]
+            if not imp_rva:
+                return []
+            secs = [struct.unpack_from('<IIII', data, opt + opt_sz + i * 40 + 8) for i in range(nsec)]
+            secs = [(va, vs, ra, rs) for vs, va, rs, ra in secs]
+            off = rva2off(data, imp_rva, secs)
+            res = []
+            while off:
+                name_rva = struct.unpack_from('<I', data, off + 12)[0]
+                if not name_rva:
+                    break
+                no = rva2off(data, name_rva, secs)
+                end = data.find(b'\x00', no)
+                res.append(data[no:end].decode('ascii', 'ignore'))
+                off += 20
+            return res
+        queue = [bm3d_dll] + [os.path.join(rt_dir, f) for f in os.listdir(rt_dir) if f.lower().endswith('.dll')]
+        seen = set()
+        while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for dep in get_imports(cur):
+                dl = dep.lower()
+                dst = os.path.join(rt_dir, dep)
+                if not os.path.exists(dst) and dl in dll_index:
+                    shutil.copy2(dll_index[dl], dst)
+                    print('Added transitive dep:', dep)
+                    queue.append(dst)
+        print('Bundled runtime DLLs:', sorted(os.listdir(rt_dir)))
+        "
 
     - name: Upload
       uses: actions/upload-artifact@v7
